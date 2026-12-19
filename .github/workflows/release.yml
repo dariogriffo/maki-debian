@@ -1,0 +1,151 @@
+name: Build maki for Debian and Ubuntu
+
+on:
+  workflow_dispatch:
+    inputs:
+      maki_version:
+        description: The maki version to package, without the v (e.g. 0.8.0).
+        type: string
+        required: true
+      build_version:
+        description: The build (packaging) version.
+        type: string
+        required: true
+      architecture:
+        description: Architecture to build (amd64, arm64, or 'all' for both)
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'amd64'
+          - 'arm64'
+
+permissions:
+  contents: write
+
+jobs:
+  # The source package is built once; both architectures are compiled from
+  # it, so the binaries are exactly what the published source builds.
+  build-src:
+    name: Build Source Package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout maki-debian
+        uses: actions/checkout@v4
+
+      - name: Validate upstream license permits paid distribution
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./validate_license.sh ${{ inputs.maki_version }}
+
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dpkg-dev devscripts wget ca-certificates gpg gpgv
+
+      - name: Build source package
+        run: ./build_src.sh ${{ inputs.maki_version }} ${{ inputs.build_version }}
+
+      - name: Upload Source Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-artifact
+          path: |
+            maki_*.dsc
+            maki_*.orig.tar.gz
+            maki_*.debian.tar.xz
+
+  # Rust plus aws-lc, Luau, zstd and tree-sitter compile natively on each
+  # architecture's own runner, inside ubuntu:jammy (see Dockerfile).
+  build-debian:
+    name: Build (${{ matrix.arch }})
+    needs: build-src
+    strategy:
+      matrix:
+        arch: ${{ fromJSON(inputs.architecture == 'all' && '["amd64","arm64"]' || format('["{0}"]', inputs.architecture)) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    steps:
+      - name: Checkout maki-debian
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Download source package
+        uses: actions/download-artifact@v4
+        with:
+          name: source-artifact
+          path: out/src
+
+      - name: Build .deb package
+        run: ./build_debian.sh ${{ inputs.maki_version }} ${{ inputs.build_version }} ${{ matrix.arch }}
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-${{ matrix.arch }}
+          path: out/maki_*.deb
+
+  # Install and launch the arm64 package on a native arm64 runner, on the
+  # oldest and newest suites, before anything is released.
+  smoke-arm64:
+    name: Smoke test (arm64, ${{ matrix.image }})
+    needs: build-debian
+    if: inputs.architecture != 'amd64'
+    strategy:
+      matrix:
+        image: ['ubuntu:jammy', 'debian:bookworm', 'ubuntu:resolute', 'debian:sid']
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Download arm64 package
+        uses: actions/download-artifact@v4
+        with:
+          name: artifact-arm64
+          path: debs
+
+      - name: Install and run
+        run: |
+          timeout 600 docker run --rm -v "$PWD/debs:/debs:ro" ${{ matrix.image }} bash -euc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq /debs/maki_*_arm64.deb >/dev/null
+            maki --version | grep -qx "maki ${{ inputs.maki_version }}"
+            if ldd /usr/bin/maki | grep "not found"; then exit 1; fi
+            maki update 2>&1 | grep -q "external package manager"
+            mkdir -p /p && cd /p && git init -q
+            rc=0
+            script -qec "stty cols 120 rows 40; timeout --foreground -k 2 6 maki" /tmp/screen >/dev/null 2>&1 || rc=$?
+            echo "exit=$rc"
+            case $rc in 124|125|137) ;; *) exit 1 ;; esac
+            if grep -aE "panic|symbol lookup" /tmp/screen; then exit 1; fi
+            grep -aq "Ask maki" /tmp/screen'
+
+  release-maki:
+    name: Release maki for Debian and Ubuntu
+    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    needs: [build-src, build-debian, smoke-arm64]
+    steps:
+      - name: Download binary artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: artifact-*
+          merge-multiple: true
+
+      - name: Download source artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: source-artifact
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: false
+          files: |
+            maki_*.deb
+            maki_*.dsc
+            maki_*.orig.tar.gz
+            maki_*.debian.tar.xz
+          name: ${{ inputs.maki_version }}+${{ inputs.build_version }}
+          tag_name: ${{ inputs.maki_version }}+${{ inputs.build_version }}
+          fail_on_unmatched_files: true

@@ -1,0 +1,25 @@
+# Build artifacts
+*.deb
+*.dsc
+*.orig.tar.gz
+*.debian.tar.xz
+*.buildinfo
+*.changes
+out/
+/t/
+
+# Upstream download / unpack (build_src.sh)
+dl/
+maki-[0-9]*/
+
+# debian/rules build tree
+target/
+debian/cargo-home/
+debian/rust-toolchain/
+debian/gnupg/
+debian/test-home/
+debian/toolchain-stamp
+
+# Editors / OS
+.idea/*
+.DS_Store

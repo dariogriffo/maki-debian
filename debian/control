@@ -1,0 +1,37 @@
+Source: maki
+Section: devel
+Priority: optional
+Maintainer: Dario Griffo <dariogriffo@gmail.com>
+Build-Depends: debhelper-compat (= 13),
+               ca-certificates,
+               cmake,
+               gpg,
+               gpgv,
+               pkgconf | pkg-config,
+               wget,
+               xz-utils
+Standards-Version: 4.6.2
+Homepage: https://maki.sh
+Vcs-Browser: https://github.com/dariogriffo/maki-debian
+Vcs-Git: https://github.com/dariogriffo/maki-debian.git
+Rules-Requires-Root: no
+
+Package: maki
+Architecture: amd64 arm64
+Depends: git,
+         ${shlibs:Depends},
+         ${misc:Depends}
+Recommends: xdg-utils
+Description: AI coding agent for the terminal, extendable with Lua plugins
+ maki is an AI coding agent with a native Rust TUI: immediate startup,
+ 60 FPS rendering and low memory use. It works with Anthropic, OpenAI,
+ Google, xAI, Mistral, DeepSeek, OpenRouter, GitHub Copilot, Ollama,
+ llama.cpp and any OpenAI- or Anthropic-compatible endpoint, runs
+ sessions interactively or non-interactively (--print, compatible with
+ Claude Code's flag), speaks the Agent Client Protocol (maki acp) and
+ MCP, and is extended through neovim-like Lua plugins.
+ .
+ This package is compiled from upstream's tagged source with upstream's
+ release profile and its self-updater switched off (MAKI_DISABLE_UPDATE):
+ updates come through apt, so `maki update` and `maki rollback` are
+ disabled and the startup "new version" check never runs.

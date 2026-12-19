@@ -1,0 +1,84 @@
+#!/usr/bin/make -f
+# Compile maki from upstream's tagged source with upstream's release profile
+# (release-lto) and its self-updater switched off.
+#
+# MAKI_DISABLE_UPDATE is upstream's build-time switch "for distro packages":
+# it removes `maki update`, `maki rollback` and the startup version check, so
+# the binary never tries to replace the dpkg-owned /usr/bin/maki.
+#
+# Toolchain: upstream releases are built with the current stable Rust, so the
+# orig tarball carries the stable release manifest of the day it was assembled
+# (channel-rust-<ver>.toml + .asc, see build_src.sh). It is checked against its
+# detached signature with the Rust release signing key
+# (debian/upstream/signing-key.asc, fingerprint
+# 108F 6620 5EAE B0AA A8DD 5E1C 85AB 96E6 FA1B E5FE), and rustc, cargo and
+# rust-std are checked against the SHA-256 it records (debian/fetch-component).
+#
+# Crates are fetched by cargo at build time with --locked: crates.io sources
+# are checked against Cargo.lock's checksums, git sources are pinned to a rev.
+
+include /usr/share/dpkg/architecture.mk
+include /usr/share/dpkg/pkg-info.mk
+
+TRIPLE_amd64 := x86_64-unknown-linux-gnu
+TRIPLE_arm64 := aarch64-unknown-linux-gnu
+TRIPLE := $(TRIPLE_$(DEB_HOST_ARCH))
+
+MANIFEST     := $(firstword $(wildcard channel-rust-*.toml))
+RUST_VERSION := $(patsubst channel-rust-%.toml,%,$(MANIFEST))
+TOOLCHAIN    := $(CURDIR)/debian/rust-toolchain
+FETCH        := sh debian/fetch-component $(MANIFEST)
+BIN          := target/release-lto/maki
+
+export MAKI_DISABLE_UPDATE := 1
+export CARGO_HOME := $(CURDIR)/debian/cargo-home
+export CARGO_TERM_COLOR := never
+export PATH := $(TOOLCHAIN)/bin:$(PATH)
+
+%:
+	dh $@
+
+debian/toolchain-stamp:
+	@if [ -z "$(TRIPLE)" ]; then \
+		echo "Unsupported architecture $(DEB_HOST_ARCH): maki-debian ships amd64 and arm64" >&2; \
+		exit 1; \
+	fi
+	@if [ "$(DEB_BUILD_ARCH)" != "$(DEB_HOST_ARCH)" ]; then \
+		echo "maki is built natively: build on $(DEB_HOST_ARCH)" >&2; \
+		exit 1; \
+	fi
+	test -n "$(MANIFEST)" && test -f "$(MANIFEST).asc" || \
+		{ echo "channel-rust-<ver>.toml(.asc) missing from the source tree" >&2; exit 1; }
+	rm -rf debian/gnupg && mkdir -m 700 debian/gnupg
+	gpg --batch --quiet --homedir debian/gnupg --dearmor \
+		< debian/upstream/signing-key.asc > debian/gnupg/rust.gpg
+	gpgv --keyring $(CURDIR)/debian/gnupg/rust.gpg $(MANIFEST).asc $(MANIFEST)
+	grep -A1 -x '\[pkg.rust\]' $(MANIFEST) | grep -q '^version = "$(RUST_VERSION) '
+	for c in rustc cargo rust-std; do $(FETCH) $$c $(TRIPLE) $(TOOLCHAIN) || exit 1; done
+	$(TOOLCHAIN)/bin/rustc --version | grep -q '^rustc $(RUST_VERSION) '
+	touch $@
+
+override_dh_auto_configure:
+
+override_dh_auto_build: debian/toolchain-stamp
+	cargo build --locked --profile release-lto --bin maki
+	test -x $(BIN)
+
+# The binary must be the packaged version and refuse to update itself.
+override_dh_auto_test:
+	$(BIN) --version | grep -qx 'maki $(DEB_VERSION_UPSTREAM)'
+	HOME=$(CURDIR)/debian/test-home $(BIN) update 2>&1 | grep -q 'external package manager'
+	HOME=$(CURDIR)/debian/test-home $(BIN) rollback 2>&1 | grep -q 'external package manager'
+
+override_dh_auto_install:
+	install -D -m 755 $(BIN) debian/maki/usr/bin/maki
+
+override_dh_installdocs:
+	dh_installdocs README.md
+
+# Rust's DWARF trips dwz; nothing to gain from it on a Rust binary.
+override_dh_dwz:
+
+override_dh_auto_clean:
+	rm -rf target debian/cargo-home debian/rust-toolchain debian/gnupg \
+		debian/test-home debian/toolchain-stamp dl
